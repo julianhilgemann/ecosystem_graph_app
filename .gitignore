@@ -1,0 +1,6 @@
+node_modules/
+dist/
+# Written by `npm run crawl`; CI crawls fresh before every deploy, and a local
+# `--private` crawl must never reach the repo.
+public/graph.json
+.DS_Store

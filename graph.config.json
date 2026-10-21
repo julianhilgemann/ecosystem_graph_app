@@ -1,0 +1,31 @@
+{
+    "owner": "julianhilgemann",
+    "profile": {
+        "label": "GitHub profile",
+        "url": "https://github.com/julianhilgemann"
+    },
+    "sites": [
+        {
+            "label": "julianhilgemann.com",
+            "url": "https://julianhilgemann.com/",
+            "hosts": ["julianhilgemann.com", "www.julianhilgemann.com"],
+            "repo": "julianhilgemann.com",
+            "seeds": ["/", "/hub"],
+            "maxPages": 60
+        },
+        {
+            "label": "Hyperadapted",
+            "url": "https://www.hyperadapted.com/",
+            "hosts": ["hyperadapted.com", "www.hyperadapted.com"],
+            "maxPages": 5
+        }
+    ],
+    "socials": [
+        { "label": "LinkedIn", "url": "https://www.linkedin.com/in/julian-hilgemann/" },
+        { "label": "Buy Me a Coffee", "url": "https://buymeacoffee.com/julianhilgemann" }
+    ],
+    "edges": [],
+    "pagesMaxPages": 1,
+    "ignoreHosts": ["img.shields.io", "shields.io", "skillicons.dev", "github-readme-stats.vercel.app", "cdn.buymeacoffee.com", "user-images.githubusercontent.com", "private-user-images.githubusercontent.com"],
+    "uncheckedHosts": ["linkedin.com"]
+}
