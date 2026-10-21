@@ -428,7 +428,7 @@ function checkRelative(source, repo, doc, link, from) {
     if (!clean) return;
     const path = clean.startsWith("/") ? clean : posix.join(posix.dirname(doc), clean);
     if (path.startsWith("..") || hasPath(repo, path) !== false) return;
-    refs.push({ source, target: source, kind: link.kind === "image" ? "embed" : "link", from, url: link.url, text: link.text || undefined, status: "broken", detail: path === clean.replace(/^\/+/, "") ? "No such file in this repo" : `Resolves to ${path}, which is not in this repo` });
+    refs.push({ source, target: source, kind: link.kind === "image" ? "embed" : "link", from, url: link.url, text: link.text || undefined, status: "broken", detail: path.replace(/^\/+/, "") === clean.replace(/^\/+/, "") ? "No such file in this repo" : `Resolves to ${path}, which is not in this repo` });
 }
 
 const encodePath = (p) => p.split("/").map(encodeURIComponent).join("/");
