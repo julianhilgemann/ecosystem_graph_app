@@ -15,9 +15,10 @@
         },
         {
             "label": "Hyperadapted",
-            "url": "https://www.hyperadapted.com/",
+            "url": "https://hyperadapted.com/",
             "hosts": ["hyperadapted.com", "www.hyperadapted.com"],
-            "maxPages": 5
+            "repo": "hyperadapted.com",
+            "maxPages": 20
         }
     ],
     "socials": [
