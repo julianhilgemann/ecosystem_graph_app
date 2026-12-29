@@ -17,6 +17,8 @@ const IDLE_BEFORE_ROTATE = 12000;
 const REVEAL = 900;
 /** The camera looks slightly down on the graph, which is flattened to suit a wide screen. */
 const TILT = 0.3;
+/** The steps of a full turn that the framing checks, as [sin, cos]. */
+const TURN = Array.from({ length: 24 }, (_, i) => [Math.sin((i * Math.PI) / 12), Math.cos((i * Math.PI) / 12)]);
 /** How visible a node stays while something else is highlighted. */
 const DIM = 0.1;
 /** 3D links run longer than 2D ones, so shapes are drawn larger to keep the same presence. */
@@ -150,30 +152,66 @@ export function createScene(container, { onHover, onSelect, onLinkHover, insets,
 
     const flight = (ms) => (reducedMotion ? 0 : ms);
 
-    /** Pixels of the stage the page's own controls leave free. */
-    function room() {
-        const inset = insets();
-        const w = container.clientWidth;
-        const h = container.clientHeight;
-        return { w, h, wide: Math.max(0.2, (w - inset.left - inset.right) / w), high: Math.max(0.2, (h - inset.top - inset.bottom) / h), lift: (inset.top - inset.bottom) / 2 / h };
-    }
-
-    /** Frames every node, for this view and for a full turn around the vertical axis. */
+    /**
+     * Frames every node clear of the page's controls, for this view and for a
+     * full turn around the vertical axis. A node that swings towards the camera
+     * moves outwards on the screen, so the framing projects them all, at every
+     * step of the turn, and takes the closest camera that still holds them.
+     */
     function fit(ms = 900) {
         const nodes = graph.graphData().nodes.filter((n) => Number.isFinite(n.x));
         if (!nodes.length) return;
-        const box = new THREE.Box3().setFromPoints(nodes.map((n) => new THREE.Vector3(n.x, n.y, n.z)));
-        const centre = box.getCenter(new THREE.Vector3());
-        const around = Math.max(20, ...nodes.map((n) => Math.hypot(n.x - centre.x, n.z - centre.z) + reach(n)));
-        const above = Math.max(20, ...nodes.map((n) => Math.abs(n.y - centre.y) + reach(n))) + around * Math.sin(TILT) * 0.7;
-        const free = room();
+        const centre = new THREE.Box3().setFromPoints(nodes.map((n) => new THREE.Vector3(n.x, n.y, n.z))).getCenter(new THREE.Vector3());
+        const points = nodes.flatMap((n) => {
+            const x = n.x - centre.x;
+            const z = n.z - centre.z;
+            return TURN.map(([sin, cos]) => ({ side: Math.abs(x * cos - z * sin), near: x * sin + z * cos, y: n.y - centre.y, r: reach(n) }));
+        });
+
+        // The free space, measured from the middle of the stage in half stage heights.
+        const inset = insets();
+        const w = container.clientWidth;
+        const h = container.clientHeight;
+        const ceiling = Math.max(0.2, 1 - (2 * inset.top) / h);
+        const floor = Math.max(0.2, 1 - (2 * inset.bottom) / h);
+        const wall = Math.max(0.2 * w, w - inset.left - inset.right) / h;
         const slope = Math.tan(THREE.MathUtils.degToRad(graph.camera().fov / 2));
-        const distance = Math.max(around / (slope * (free.w / free.h) * free.wide), above / (slope * free.high)) + around * 0.3;
-        // Raising the target by the controls' uneven share centres the graph in the free space.
-        const target = { x: centre.x, y: centre.y + free.lift * 2 * slope * distance, z: centre.z };
+        const [sin, cos] = [Math.sin(TILT), Math.cos(TILT)];
+
+        /** What is left free above, below and beside the nodes, with the camera this far away and its target raised by `rise`. */
+        const spare = (distance, rise) => {
+            let [above, below, beside] = [Infinity, Infinity, Infinity];
+            for (const p of points) {
+                const y = p.y - rise;
+                const scale = 1 / (slope * (distance - p.near * cos - y * sin));
+                const up = y * cos - p.near * sin;
+                above = Math.min(above, ceiling - (up + p.r) * scale);
+                below = Math.min(below, floor + (up - p.r) * scale);
+                beside = Math.min(beside, wall - (p.side + p.r) * scale);
+            }
+            return { above, below, beside };
+        };
+        const bisect = (low, high, steps, tooLow) => {
+            for (let i = 0; i < steps; i++) {
+                const middle = (low + high) / 2;
+                if (tooLow(middle)) low = middle;
+                else high = middle;
+            }
+            return high;
+        };
+        const around = Math.max(20, ...points.map((p) => Math.hypot(p.side, p.near, p.y) + p.r));
+        /** The rise that leaves as much room above the nodes as below them. */
+        const level = (distance) =>
+            bisect(-around, around, 12, (rise) => {
+                const { above, below } = spare(distance, rise);
+                return above < below;
+            });
+        const distance = bisect(around * 1.05, around * 16, 14, (d) => Object.values(spare(d, level(d))).some((room) => room < 0));
+
+        const target = { x: centre.x, y: centre.y + level(distance), z: centre.z };
         const from = graph.camera().position.clone().sub(controls.target).setY(0);
         if (from.length() < 1) from.set(0, 0, 1);
-        from.setLength(distance * Math.cos(TILT)).setY(distance * Math.sin(TILT));
+        from.setLength(distance * cos).setY(distance * sin);
         graph.cameraPosition({ x: target.x + from.x, y: target.y + from.y, z: target.z + from.z }, target, flight(ms));
     }
 
