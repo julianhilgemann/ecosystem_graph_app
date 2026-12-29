@@ -4,24 +4,24 @@ Everything I publish, on one interactive map: my [GitHub profile](https://github
 
 **[Open the graph →](https://julianhilgemann.github.io/ecosystem_graph_app/)**
 
-[![The ecosystem graph in its 2D view: the GitHub profile as an orange hub, repos as blue dots, live sites as green diamonds, channels as violet squares, and redirecting links in amber and broken ones in red](docs/preview.png)](https://julianhilgemann.github.io/ecosystem_graph_app/)
+[![The ecosystem graph in its 2D view: the GitHub profile as an orange hub in the middle, live sites as orange diamonds, repos as outlined blue circles and channels as outlined grey squares, joined by hairline links](docs/preview.png)](https://julianhilgemann.github.io/ecosystem_graph_app/)
 
 ## What you see
 
 | Shape | Node |
 | --- | --- |
-| Orange hub | The GitHub profile (this account's profile README) |
-| Blue sphere / dot | A public repo |
-| Green diamond | A live site: julianhilgemann.com, a GitHub Pages app, another domain |
-| Violet cube / square | A channel: LinkedIn, YouTube, email, Buy Me a Coffee |
+| Orange hub with a ring | The GitHub profile (this account's profile README) |
+| Orange diamond | A live site: julianhilgemann.com, a GitHub Pages app, another domain |
+| Blue outlined circle | A public repo |
+| Grey outlined square | A channel: LinkedIn, YouTube, email, Buy Me a Coffee |
 | Grey dot | An external host (hidden by default) |
 | Red cross | A repo that is linked but does not exist |
 
-Particles flow along each link in its direction. A link is one of: a hyperlink, an embedded image, a deploy (repo → its live site), a repo's About website, a git submodule, or a video's channel.
+Point at a node, or select it, to light up its links; particles then run along them in the direction each one points. A link is one of: a hyperlink, an embedded image, a deploy (repo → its live site), a repo's About website, a git submodule, or a video's channel.
 
-Link colours carry health: grey works, **amber** works only through a redirect (the old name of a renamed repo, which keeps redirecting only until a new repo takes that name), **red** is broken. The *link problems* button lists every one with the file and line, or the page, where it lives and, for renames, the URL to use instead.
+Blue links say how something is built: a deploy, a submodule, an About website. A dashed link has a problem: **amber** works only through a redirect (the old name of a renamed repo, which keeps redirecting only until a new repo takes that name), **red** is broken. The button at the top right lists every one with the file and line, or the page, where it lives and, for renames, the URL to use instead.
 
-**Views:** 3D (default on desktop), 2D (default on phones), and a list. Drag to orbit (3D) or pan (2D), scroll to zoom, click a node for its links, press <kbd>/</kbd> to search.
+**Views:** 3D (default on desktop), 2D (default on phones), and a list. Drag to orbit (3D) or pan (2D), scroll to zoom, click a node for its links, press <kbd>/</kbd> to search. The filters at the bottom show or hide each type.
 
 **Deep links:** `#repo:fx_macro_platform` opens a node, `#health` the link-health panel, and `?view=2d` (or `3d`, `list`) picks the view.
 
@@ -35,7 +35,7 @@ Link colours carry health: grey works, **amber** works only through a redirect (
 
 A GitHub Action re-crawls every morning at 05:17 UTC and on every push, builds the Vite app and deploys it to GitHub Pages. Its token sees public repos only, so a private repo never reaches the published graph. Nothing is committed back: the live `graph.json` is always the latest crawl.
 
-The page is plain JavaScript on [3d-force-graph](https://github.com/vasturiano/3d-force-graph) (Three.js) and [force-graph](https://github.com/vasturiano/force-graph). Colours and type come from [design-system](https://github.com/julianhilgemann/design-system), included as a git submodule, so the graph matches julianhilgemann.com.
+The page is plain JavaScript on [3d-force-graph](https://github.com/vasturiano/3d-force-graph) (Three.js) and [force-graph](https://github.com/vasturiano/force-graph). Colours, type and components come from [design-system](https://github.com/julianhilgemann/design-system), included as a git submodule, in its dark theme: `vite.config.js` writes the tokens into the page, `src/style.css` builds on its `components.css`, and `src/theme.js` maps them to the graph's shapes. After a change there, run `git submodule update --remote design-system` and commit the new pointer.
 
 ## Run it locally
 
@@ -59,4 +59,15 @@ npm run dev
 - `ignoreHosts`: badge and image hosts that are not worth a node.
 - `uncheckedHosts`: hosts that refuse crawlers; their links are drawn but not checked.
 
-GitHub disables scheduled workflows in a repo with no activity for 60 days. If the crawl date in the page footer stops moving, re-enable the workflow under Actions, or run it by hand there.
+A Pages app is named by the profile's link to it, else by how its `<title>` opens. To rename one in the graph, change either.
+
+## If the crawl stops
+
+GitHub disables scheduled workflows in a public repo with no activity for 60 days. After three days without a crawl the date at the foot of the page turns amber and says so. To start it again:
+
+```sh
+gh workflow enable "Crawl and deploy"
+gh workflow run "Crawl and deploy"
+```
+
+Any commit to this repo restarts the 60 days.

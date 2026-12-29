@@ -3,9 +3,9 @@
  * tooltip. Every string from graph.json goes in as text, never as HTML: the
  * crawler copies link texts and descriptions from other people's pages too.
  */
-import { glyph, KINDS, STATUS, TYPES } from "./theme.js";
+import { glyph, KINDS, lineIcon, STATUS, TYPES } from "./theme.js";
 
-/** `h("a", { href, onclick }, "text", childNode)`. `html` is reserved for the constant SVG glyphs. */
+/** `h("a", { href, onclick }, "text", childNode)`. `html` is reserved for the constant SVG glyphs and icons. */
 export function h(tag, props, ...children) {
     const el = document.createElement(tag);
     for (const [k, v] of Object.entries(props ?? {})) {
@@ -23,6 +23,13 @@ export function h(tag, props, ...children) {
 }
 
 const icon = (type) => h("span", { class: "glyph", html: glyph(type) });
+const line = (name, size) => h("span", { class: "icon", html: lineIcon(name, size) });
+
+/** The design system's `.meta`: a quiet line of facts with a toned dot between them. */
+export function meta(...facts) {
+    const shown = facts.filter(Boolean);
+    return h("p", { class: "meta" }, shown.flatMap((fact, i) => [i > 0 && h("span", { class: "meta-sep", "aria-hidden": "true" }), h("span", {}, fact)]));
+}
 
 const rtf = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
 export function ago(iso) {
@@ -36,7 +43,7 @@ export const when = (iso) => new Intl.DateTimeFormat("en-GB", { dateStyle: "medi
 
 export function statusChip(status) {
     const s = STATUS[status];
-    return h("span", { class: `chip status status-${status}` }, h("span", { "aria-hidden": "true" }, s.icon), s.label);
+    return h("span", { class: `badge tone-${s.tone}` }, line(s.icon, 12), s.label);
 }
 
 const isWeb = (url) => /^https?:\/\//i.test(url);
@@ -62,8 +69,11 @@ function whereList(node, froms, limit = 3) {
     return h("span", { class: "where" }, shown.flatMap((el, i) => (i ? [", ", el] : [el])), rest > 0 ? ` +${rest} more` : "");
 }
 
+/** A repo name may break after its underscores and hyphens, not in the middle of a word. */
+const breakable = (label) => label.split(/(?<=[_-])/).flatMap((part, i) => (i ? [h("wbr"), part] : [part]));
+
 function nodeButton(node, ctx) {
-    return h("button", { class: "node-btn", type: "button", onclick: () => ctx.select(node.id) }, icon(node.type), h("span", {}, node.label));
+    return h("button", { class: "node-btn", type: "button", onclick: () => ctx.select(node.id) }, icon(node.type), h("span", {}, breakable(node.label)));
 }
 
 function section(title, count, rows, empty) {
@@ -75,25 +85,31 @@ function section(title, count, rows, empty) {
     );
 }
 
+/** What a link does, where that is more than linking. */
+const VERBS = { embed: "Image", deploy: "Deploy", homepage: "Website field", submodule: "Submodule", channel: "Published here" };
+
 function linkRow(link, otherId, ctx) {
     const other = ctx.byId.get(otherId);
     const source = ctx.byId.get(link.source);
-    const froms = [...new Set(link.refs.flatMap((r) => r.from))];
+    const verbs = link.kinds.map((k) => VERBS[k]).filter(Boolean).join(", ");
+    // A deploy or a website field names its own place; for the rest, the pages and README lines say more.
+    const froms = [...new Set(link.refs.filter((r) => !["deploy", "homepage", "channel"].includes(r.kind)).flatMap((r) => r.from))];
     return h(
         "li",
         { class: "row" },
         h("div", { class: "row-head" }, nodeButton(other, ctx), link.status !== "ok" && statusChip(link.status)),
-        h("div", { class: "row-sub" }, h("span", { class: "tags" }, link.kinds.map((k) => h("span", { class: "tag", title: KINDS[k] }, k))), froms.length ? whereList(source, froms) : null),
+        h("div", { class: "row-sub" }, verbs, verbs && froms.length ? " · " : "", froms.length ? [source.type === "site" ? "On " : "In ", whereList(source, froms)] : null),
     );
 }
 
+/** In the health panel the group's heading names the status and the row its node; in a node's panel it is the other way round. */
 export function findingRow(f, ctx, showSource = true) {
     const source = ctx.byId.get(f.source);
     return h(
         "li",
-        { class: `row finding finding-${f.status}` },
-        h("div", { class: "row-head" }, statusChip(f.status), showSource && nodeButton(source, ctx)),
-        h("div", { class: "row-sub" }, "in ", whereList(source, f.from)),
+        { class: "row finding" },
+        h("div", { class: "row-head" }, showSource ? nodeButton(source, ctx) : statusChip(f.status)),
+        h("div", { class: "row-sub" }, source.type === "site" ? "On " : "In ", whereList(source, f.from)),
         isWeb(f.url) ? h("a", { class: "url", href: f.url, target: "_blank", rel: "noopener" }, f.url) : h("code", { class: "url" }, f.url),
         f.detail && h("p", { class: "detail" }, f.detail),
         f.fix && h("p", { class: "fix" }, "Use ", h("a", { href: f.fix, target: "_blank", rel: "noopener" }, f.fix)),
@@ -110,7 +126,7 @@ function noteRow(note, ctx, showNode = true) {
     return h(
         "li",
         { class: "row note" },
-        h("div", { class: "row-head" }, h("span", { class: "chip note-chip" }, NOTES[note.type]), showNode && nodeButton(ctx.byId.get(note.node), ctx)),
+        h("div", { class: "row-head" }, h("span", { class: "badge tone-neutral" }, NOTES[note.type]), showNode && nodeButton(ctx.byId.get(note.node), ctx)),
         h("p", { class: "detail" }, note.detail),
     );
 }
@@ -128,41 +144,38 @@ function facts(node, ctx) {
     const rows = [];
     const add = (term, ...value) => rows.push(h("div", {}, h("dt", {}, term), h("dd", {}, value)));
     if (node.type === "repo") {
-        if (m.language) add("Language", m.language);
         if (m.pushed) add("Last push", ago(m.pushed));
         if (m.stars) add("Stars", String(m.stars));
         if (m.topics) add("Topics", m.topics.join(", "));
-        if (m.archived) add("State", "Archived");
         add("READMEs read", String(m.docs?.length ?? 0));
     }
     if (node.type === "site") {
-        if (m.status) add("Status", m.status === "up" ? "✓ Up" : "✕ Down");
         if (m.pages) add("Pages crawled", String(m.pages.length));
         const repo = m.repo && ctx.byId.get(`repo:${m.repo}`);
         if (repo) add("Built from", nodeButton(repo, ctx));
     }
     if (node.type === "profile" && m.publicRepos != null) add("Public repos", String(m.publicRepos));
-    if (node.type === "social" && node.platform) add("Platform", node.platform);
     return rows.length ? h("dl", { class: "facts" }, rows) : null;
 }
 
 export function details(node, ctx) {
-    const t = TYPES[node.type];
+    const m = node.meta ?? {};
+    const kind = h("span", { class: "kind" }, icon(node.type), TYPES[node.type].label);
     const out = ctx.graph.links.filter((l) => l.source === node.id);
     const into = ctx.graph.links.filter((l) => l.target === node.id);
     const problems = ctx.graph.findings.filter((f) => f.source === node.id);
     const notes = ctx.graph.notes.filter((n) => n.node === node.id);
     return [
-        h("p", { class: "eyebrow" }, icon(node.type), t.label),
         h("h2", { id: "drawer-title" }, node.label),
+        meta(kind, m.language, m.archived && "Archived", node.type === "site" && m.status && (m.status === "up" ? "Up" : statusChip("broken"))),
         node.description && h("p", { class: "desc" }, node.description),
-        node.url && node.type !== "missing" && h("a", { class: "cta", href: node.url, target: "_blank", rel: "noopener" }, ctaLabel(node), h("span", { "aria-hidden": "true" }, " ↗")),
+        node.url && node.type !== "missing" && h("a", { class: "btn btn-primary btn-sm", href: node.url, target: "_blank", rel: "noopener" }, ctaLabel(node), line("out", 14)),
         facts(node, ctx),
-        notes.length ? h("ul", { class: "rows notes" }, notes.map((n) => noteRow(n, ctx, false))) : null,
-        problems.length ? section("Link problems in this node", problems.length, problems.map((f) => findingRow(f, ctx, false))) : null,
+        notes.length ? h("section", { class: "group" }, h("ul", { class: "rows" }, notes.map((n) => noteRow(n, ctx, false)))) : null,
+        problems.length ? section(problems.some((f) => f.status !== "unverified") ? "Link problems" : "Links to check by hand", problems.length, problems.map((f) => findingRow(f, ctx, false))) : null,
         section("Links to", out.length, out.map((l) => linkRow(l, l.target, ctx)), "No outgoing links"),
         section("Linked from", into.length, into.map((l) => linkRow(l, l.source, ctx)), "Nothing links here"),
-        h("p", { class: "node-id" }, "id ", h("code", {}, node.id)),
+        h("p", { class: "node-id" }, "Node id ", h("code", {}, node.id)),
     ];
 }
 
@@ -176,9 +189,9 @@ export function health(ctx) {
         ["unverified", "Could not verify", "The site refused the check (bot protection or rate limits). Worth a look by hand."],
     ];
     return [
-        h("p", { class: "eyebrow" }, "Link health"),
-        h("h2", { id: "drawer-title" }, problems.length ? `${problems.length} link ${problems.length === 1 ? "problem" : "problems"} in ${places} ${places === 1 ? "place" : "places"}` : "Every link works"),
-        h("p", { class: "desc" }, `Crawled ${when(generatedAt)}. Fix a link where it lives (the "in" line points there) and the next daily crawl clears it.`),
+        h("h2", { id: "drawer-title" }, problems.length ? `${problems.length} link ${problems.length === 1 ? "problem" : "problems"} in ${places} ${places === 1 ? "place" : "places"}` : "No broken links"),
+        meta("Link health", `crawled ${when(generatedAt)}`),
+        h("p", { class: "desc" }, "Fix a link where it lives (the page or README line under it) and the next daily crawl clears it."),
         groups.map(([status, title, blurb]) => {
             const list = findings.filter((f) => f.status === status);
             return list.length ? h("section", { class: "group" }, h("h3", {}, title, h("span", { class: "count" }, String(list.length))), h("p", { class: "muted" }, blurb), h("ul", { class: "rows" }, list.map((f) => findingRow(f, ctx)))) : null;
@@ -197,8 +210,8 @@ export function table(nodes, ctx) {
     return h(
         "table",
         {},
-        h("caption", {}, `${sorted.length} nodes. Select one for its links.`),
-        h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Name"), h("th", { scope: "col" }, "Type"), h("th", { scope: "col", class: "num" }, "Linked from"), h("th", { scope: "col", class: "num" }, "Links to"), h("th", { scope: "col", class: "num" }, "Problems"))),
+        h("caption", {}, `${sorted.length} entries. Select one for its links.`),
+        h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Name"), h("th", { scope: "col" }, "Type"), h("th", { scope: "col", class: "num" }, "Linked from"), h("th", { scope: "col", class: "num" }, "Links to"), h("th", { scope: "col", class: "num" }, "To check"))),
         h(
             "tbody",
             {},
@@ -210,7 +223,7 @@ export function table(nodes, ctx) {
                     h("td", {}, TYPES[n.type].label),
                     h("td", { class: "num" }, String(n.inbound)),
                     h("td", { class: "num" }, String(n.outbound)),
-                    h("td", { class: "num" }, n.issues ? h("span", { class: "issue-count" }, String(n.issues)) : "–"),
+                    h("td", { class: "num" }, n.issues ? h("span", { class: ctx.graph.findings.some((f) => f.source === n.id && f.status === "broken") ? "issue-count" : null }, String(n.issues)) : "–"),
                 ),
             ),
         ),
@@ -220,8 +233,7 @@ export function table(nodes, ctx) {
 export function nodeTip(n) {
     return [
         h("strong", {}, n.label),
-        h("span", { class: "tip-type" }, icon(n.type), TYPES[n.type].label),
-        h("span", { class: "tip-meta" }, `${n.inbound} in · ${n.outbound} out${n.issues ? ` · ${n.issues} ${n.issues === 1 ? "problem" : "problems"}` : ""}`),
+        meta(h("span", { class: "kind" }, icon(n.type), TYPES[n.type].label), `${n.inbound} in`, `${n.outbound} out`, n.issues && `${n.issues} to check`),
     ];
 }
 
@@ -230,7 +242,7 @@ export function linkTip(l, byId) {
     const t = byId.get(typeof l.target === "object" ? l.target.id : l.target);
     return [
         h("strong", {}, `${s.label} → ${t.label}`),
-        h("span", { class: "tip-meta" }, l.kinds.map((k) => KINDS[k]).join(", ")),
+        meta(l.kinds.map((k) => KINDS[k]).join(", ")),
         l.status !== "ok" && statusChip(l.status),
     ];
 }

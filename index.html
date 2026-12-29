@@ -1,70 +1,66 @@
 <!doctype html>
 <html lang="en">
     <head>
+        <!-- vite.config.js adds the design system's custom properties and the theme colour here. -->
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
         <title>Ecosystem Graph · Julian Hilgemann</title>
         <meta name="description" content="Every repo, live site and channel Julian Hilgemann runs, and how they link to each other: an interactive 3D graph, re-crawled daily with a link-health check." />
-        <meta name="theme-color" content="#0B1220" />
         <meta property="og:type" content="website" />
         <meta property="og:title" content="Ecosystem Graph · Julian Hilgemann" />
         <meta property="og:description" content="Every repo, live site and channel, and how they link to each other. Re-crawled daily." />
         <meta property="og:image" content="https://julianhilgemann.github.io/ecosystem_graph_app/preview.png" />
         <meta name="twitter:card" content="summary_large_image" />
         <link rel="icon" href="favicon.svg" type="image/svg+xml" />
-        <style>
-            html,
-            body {
-                background: #0b1220;
-            }
-        </style>
+        <link rel="stylesheet" href="/src/style.css" />
     </head>
     <body>
-        <div id="stage" class="stage"></div>
-        <div class="vignette" aria-hidden="true"></div>
-        <main id="list" class="list" hidden></main>
-
-        <header class="top">
-            <section class="brand glass">
-                <p class="eyebrow">Ecosystem graph</p>
-                <h1>Julian Hilgemann</h1>
-                <p class="sub">Every repo, live site and channel I run, and how they link to each other.</p>
-                <p class="stats" id="stats"></p>
-            </section>
-
-            <div class="toolbar">
-                <div class="search glass">
-                    <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.6" /><path d="M13 13l4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
-                    <input id="search" type="search" placeholder="Find a repo, site or channel" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="Find a node" />
+        <header class="nav glass" id="nav">
+            <a class="brand" href="https://julianhilgemann.com/">Julian Hilgemann</a>
+            <div class="views" role="group" aria-label="View">
+                <button type="button" data-view="3d">3D</button>
+                <button type="button" data-view="2d">2D</button>
+                <button type="button" data-view="list">List</button>
+            </div>
+            <div class="nav-end">
+                <div class="search">
+                    <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5" /><path d="M13 13l4 4" /></svg>
+                    <input id="search" type="search" placeholder="Find a repo, site or channel" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="Find a repo, site or channel" />
                     <kbd aria-hidden="true">/</kbd>
-                    <ul id="results" class="results glass" role="listbox" hidden></ul>
+                    <ul id="results" class="results" role="listbox" aria-label="Matches" hidden></ul>
                 </div>
-                <div class="views glass" role="radiogroup" aria-label="View">
-                    <button type="button" role="radio" data-view="3d">3D</button>
-                    <button type="button" role="radio" data-view="2d">2D</button>
-                    <button type="button" role="radio" data-view="list">List</button>
-                    <button type="button" id="recenter" class="icon-btn" aria-label="Fit the graph to the screen" title="Fit to screen">
-                        <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M3 7V3h4M13 3h4v4M17 13v4h-4M7 17H3v-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
-                    </button>
-                </div>
-                <button type="button" id="health-btn" class="health-btn glass" aria-haspopup="dialog"><span class="dot" aria-hidden="true"></span><span id="health-label">Link health</span></button>
+                <button type="button" id="health-btn" class="btn btn-sm health-btn" aria-haspopup="dialog" aria-expanded="false"><span id="health-icon" class="icon"></span><span id="health-label">Link health</span></button>
             </div>
         </header>
 
-        <aside id="drawer" class="drawer glass" hidden aria-labelledby="drawer-title">
-            <button type="button" class="close" id="drawer-close" aria-label="Close panel">
-                <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
+        <main>
+            <section class="intro" id="intro">
+                <h1>Ecosystem Graph</h1>
+                <p class="intro-copy">Every repo, live site and channel I run, and how they link to each other.</p>
+                <p class="meta" id="stats"></p>
+            </section>
+            <div id="stage" class="stage"></div>
+            <div id="list" class="list" hidden></div>
+        </main>
+
+        <aside id="drawer" class="drawer panel" hidden aria-labelledby="drawer-title">
+            <button type="button" class="icon-btn close" id="drawer-close" aria-label="Close panel">
+                <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9" /></svg>
             </button>
             <div id="drawer-body" class="drawer-body"></div>
         </aside>
 
         <footer class="bottom">
-            <div class="legend glass">
-                <div class="types" id="types" role="group" aria-label="Node types shown"></div>
-                <div class="edge-legend" id="edge-legend" aria-label="Link status"></div>
-                <label class="toggle"><input type="checkbox" id="issues-only" /> <span>Problems only</span></label>
+            <div class="legend glass" id="legend">
+                <div class="types" id="types" role="group" aria-label="Show in the graph"></div>
+                <div class="edge-legend" id="edge-legend"></div>
             </div>
-            <p class="credit">Crawled <time id="crawled"></time> · <a href="https://github.com/julianhilgemann/ecosystem_graph_app">Source</a></p>
+            <div class="bottom-end">
+                <p class="credit meta"><span>Crawled <time id="crawled"></time></span><span class="meta-sep" aria-hidden="true"></span><a class="text-link" href="https://github.com/julianhilgemann/ecosystem_graph_app">Source</a></p>
+                <button type="button" id="recenter" class="icon-btn" aria-label="Fit the graph to the screen" title="Fit to screen">
+                    <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V3h4M13 3h4v4M17 13v4h-4M7 17H3v-4" /></svg>
+                </button>
+            </div>
         </footer>
 
         <div id="tooltip" class="tooltip glass" role="tooltip" hidden></div>

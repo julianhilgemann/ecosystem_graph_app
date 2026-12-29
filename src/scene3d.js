@@ -1,135 +1,105 @@
 /**
- * The 3D view: one glowing shape per node in a slow orbit through a starfield,
- * particles flowing along every link in its direction. The glow is an
- * additive halo sprite per node rather than a bloom pass: it costs nothing on
- * a phone and cannot haze the background. Labels are HTML (CSS2DRenderer), so
- * they stay crisp. Same interface as scene2d.js: setData, highlight, focus,
- * fit, destroy.
+ * The 3D view: the 2D diagram with depth. The same outlined and solid shapes,
+ * hairline links, and fog in the page colour, so what is further away recedes
+ * into the page and its dot grid. An outline is a second, slightly larger hull
+ * seen from the inside, which stays crisp from any angle and costs nothing on
+ * a phone. Labels are HTML (CSS2DRenderer). Same interface as scene2d.js:
+ * setData, highlight, focus, fit, destroy.
  */
 import ForceGraph3D from "3d-force-graph";
-import { forceX, forceY, forceZ } from "d3-force-3d";
+import { forceCollide, forceX, forceY, forceZ } from "d3-force-3d";
 import * as THREE from "three";
 import { CSS2DObject, CSS2DRenderer } from "three/addons/renderers/CSS2DRenderer.js";
-import { collides, color, labelRank, radius, rgba, shortLabel, STATUS, TYPES } from "./theme.js";
-import { mixHex } from "../design-system/tokens.mjs";
 import { isIssue, neighbourhood } from "./graph-data.js";
+import { collides, color, degree, easeOut, fill, isStructure, labelRank, leash, leastCovering, matters, radius, rgba, shortLabel, STATUS, TYPES } from "./theme.js";
 
-const IDLE_BEFORE_ROTATE = 20000;
+const IDLE_BEFORE_ROTATE = 12000;
+const REVEAL = 900;
+/** The camera looks slightly down on the graph, which is flattened to suit a wide screen. */
+const TILT = 0.3;
+/** How visible a node stays while something else is highlighted. */
+const DIM = 0.1;
 /** 3D links run longer than 2D ones, so shapes are drawn larger to keep the same presence. */
-const size = (n) => radius(n) * 1.5;
+const size = (n) => radius(n) * 1.35;
+const reach = (n) => size(n) * (n.type === "profile" ? 1.8 : 1.3);
 
 function geometry(shape, r) {
     switch (shape) {
-        case "hub":
-            return new THREE.IcosahedronGeometry(r, 1);
         case "diamond":
-            return new THREE.OctahedronGeometry(r * 1.3);
+            return new THREE.OctahedronGeometry(r * 1.35);
         case "square":
             return new THREE.BoxGeometry(r * 1.5, r * 1.5, r * 1.5);
         case "cross":
             return new THREE.TetrahedronGeometry(r * 1.4);
         default:
-            return new THREE.SphereGeometry(r, 24, 16);
+            return new THREE.SphereGeometry(r, 32, 20);
     }
 }
 
-let haloTexture = null;
-/** A soft white disc; each halo tints it with its node's colour. */
-function halo() {
-    if (haloTexture) return haloTexture;
-    const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = 128;
-    const ctx = canvas.getContext("2d");
-    const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
-    g.addColorStop(0, "rgba(255,255,255,0.9)");
-    g.addColorStop(0.18, "rgba(255,255,255,0.5)");
-    g.addColorStop(0.45, "rgba(255,255,255,0.12)");
-    g.addColorStop(1, "rgba(255,255,255,0)");
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, 128, 128);
-    haloTexture = new THREE.CanvasTexture(canvas);
-    haloTexture.colorSpace = THREE.SRGBColorSpace;
-    return haloTexture;
-}
-
-function starfield() {
-    const count = 1800;
-    const positions = new Float32Array(count * 3);
-    for (let i = 0; i < count; i++) {
-        const v = new THREE.Vector3().randomDirection().multiplyScalar(900 + Math.random() * 1600);
-        positions.set([v.x, v.y, v.z], i * 3);
-    }
-    const geo = new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(positions, 3));
-    const mat = new THREE.PointsMaterial({ color: color.ink.faint, size: 1.3, sizeAttenuation: false, transparent: true, opacity: 0.45, depthWrite: false });
-    return new THREE.Points(geo, mat);
-}
-
-export function createScene(container, { onHover, onSelect, onLinkHover, reducedMotion }) {
+export function createScene(container, { onHover, onSelect, onLinkHover, insets, reducedMotion }) {
     let lit = null; // { nodes: Set<id>, links: Set<link> } while something is highlighted
     let selected = null;
     let lastInteraction = reducedMotion ? Infinity : -Infinity;
+    let born = 0; // when the first layout was painted, for the reveal
+    let span = 1;
 
     const graph = new ForceGraph3D(container, { controlType: "orbit", extraRenderers: [new CSS2DRenderer()] });
 
-    const linkOn = (l) => !lit || lit.links.has(l);
-    const sourceType = (l) => (typeof l.source === "object" ? l.source.type : "repo");
+    /* ── Nodes ── */
 
     function makeNode(n) {
         const t = TYPES[n.type];
         const r = size(n);
         const group = new THREE.Group();
-        const materials = [];
-        const solid = n.type !== "missing";
-        const mat = solid
-            ? new THREE.MeshPhongMaterial({ color: t.color, emissive: t.color, emissiveIntensity: 0.38, shininess: 90, transparent: true, opacity: 0.95 })
-            : new THREE.MeshBasicMaterial({ color: t.color, wireframe: true, transparent: true, opacity: 0.95 });
-        mat.userData.base = mat.opacity;
-        materials.push(mat);
-        const mesh = new THREE.Mesh(geometry(t.shape, r), mat);
+        const paints = []; // every material, for dimming
+        // Transparent from the start: these are sorted back to front, so a dimmed node lets what is behind it through.
+        const paint = (Material, hex, props) => {
+            const material = new Material({ color: hex, transparent: true, ...props });
+            paints.push(material);
+            return material;
+        };
+
+        // Flat colour for outlined shapes; the solid diamonds keep their facets.
+        const faceted = t.shape === "diamond";
+        const body = faceted ? paint(THREE.MeshLambertMaterial, fill(n.type), { flatShading: true }) : paint(THREE.MeshBasicMaterial, fill(n.type));
+        const mesh = new THREE.Mesh(geometry(t.shape, r), body);
         group.add(mesh);
-
-        const glowMat = new THREE.SpriteMaterial({ map: halo(), color: t.color, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, opacity: n.type === "external" ? 0.3 : 0.75 });
-        glowMat.userData.base = glowMat.opacity;
-        materials.push(glowMat);
-        const glow = new THREE.Sprite(glowMat);
-        glow.userData.scale = r * (n.type === "profile" ? 7 : 5.5);
-        glow.scale.setScalar(glow.userData.scale);
-        group.add(glow);
-
-        let shell = null;
-        if (n.type === "profile") {
-            const shellMat = new THREE.LineBasicMaterial({ color: t.color, transparent: true, opacity: 0.35 });
-            shellMat.userData.base = shellMat.opacity;
-            materials.push(shellMat);
-            shell = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.IcosahedronGeometry(r * 1.9, 1)), shellMat);
-            group.add(shell);
+        if (!t.solid) {
+            const hull = new THREE.Mesh(geometry(t.shape, r + 0.9), paint(THREE.MeshBasicMaterial, t.color, { side: THREE.BackSide }));
+            mesh.add(hull);
         }
 
-        const el = document.createElement("div");
-        el.className = `label3d label-${n.type}`;
-        el.textContent = shortLabel(n.label);
-        const label = new CSS2DObject(el);
-        label.position.set(0, -(r * (n.type === "profile" ? 1.9 : 1.3) + 2), 0);
-        label.center.set(0.5, 0);
-        group.add(label);
+        let ring = null;
+        if (t.shape === "hub") {
+            ring = new THREE.Mesh(new THREE.TorusGeometry(r * 1.7, 0.45, 8, 128), paint(THREE.MeshBasicMaterial, t.color));
+            group.add(ring);
+        }
 
-        n.__parts = { mesh, shell, glow, materials, el, label, spin: t.shape !== "circle" && t.shape !== "dot", pulse: n.type === "profile" || n.type === "missing" };
+        // The renderer pins `el` to the node's centre; the text inside it shifts to a free side.
+        const el = document.createElement("div");
+        const text = document.createElement("span");
+        text.className = `label3d label-${n.type} crowded`;
+        text.textContent = shortLabel(n.label);
+        el.append(text);
+        group.add(new CSS2DObject(el));
+
+        n.__parts = { group, mesh, ring, paints, el, text, side: 0, hiddenAt: 0, on: 1, spin: faceted || t.shape === "square" };
         return group;
     }
 
+    /* ── Links ── */
+
+    const linkOn = (l) => !lit || lit.links.has(l);
+
     function linkColor(l) {
         const on = linkOn(l);
-        if (!isIssue(l)) return rgba(lit && on ? color.ink.muted : color.ink.faint, lit ? (on ? 0.9 : 0.05) : 0.34);
-        return rgba(STATUS[l.status].color, on ? 0.95 : 0.1);
-    }
-
-    function particleColor(l) {
-        const c = isIssue(l) ? STATUS[l.status].color : TYPES[sourceType(l)].color;
-        return linkOn(l) ? c : mixHex(c, color.background, 0.85);
+        if (isIssue(l)) return rgba(STATUS[l.status].color, on ? 0.95 : 0.1);
+        if (isStructure(l)) return rgba(color.info.DEFAULT, lit ? (on ? 0.95 : 0.06) : 0.6);
+        return rgba(color.contrast, lit ? (on ? 0.6 : 0.03) : 0.2);
     }
 
     graph
-        .backgroundColor(color.background)
+        .backgroundColor("rgba(0,0,0,0)") // the page's dot grid shows through
         .showNavInfo(false)
         .nodeLabel(() => "")
         .linkLabel(() => "")
@@ -137,14 +107,14 @@ export function createScene(container, { onHover, onSelect, onLinkHover, reduced
         .nodeThreeObjectExtend(false)
         .linkOpacity(1)
         .linkColor(linkColor)
-        .linkWidth((l) => (isIssue(l) ? 1.2 : 0.5))
+        .linkWidth((l) => (isIssue(l) ? 1 : 0)) // 0 draws a true hairline
         .linkCurvature((l) => l.curvature)
-        .linkDirectionalParticles((l) => (reducedMotion ? 0 : isIssue(l) ? 4 : 2))
-        .linkDirectionalParticleSpeed((l) => (l.status === "broken" ? 0.009 : 0.005))
-        .linkDirectionalParticleWidth((l) => (lit && linkOn(l) ? 3.2 : 2.2))
-        .linkDirectionalParticleColor(particleColor)
-        .warmupTicks(80)
-        .cooldownTicks(220)
+        // Particles show which way a link points, so they run only on the links in question.
+        .linkDirectionalParticleSpeed(0.006)
+        .linkDirectionalParticleWidth(2.4)
+        .linkDirectionalParticleColor((l) => (isIssue(l) ? STATUS[l.status].color : TYPES[l.source.type].color))
+        .warmupTicks(260)
+        .cooldownTicks(0)
         .onNodeHover((n) => {
             container.style.cursor = n ? "pointer" : "";
             onHover(n);
@@ -153,85 +123,189 @@ export function createScene(container, { onHover, onSelect, onLinkHover, reduced
         .onNodeClick((n) => onSelect(n.id))
         .onBackgroundClick(() => onSelect(null));
 
-    graph.d3Force("charge").strength(-420);
-    graph.d3Force("link").distance((l) => (l.kinds.includes("deploy") ? 40 : 110));
-    // A little gravity keeps orphans and far-off hosts in frame.
-    graph.d3Force("x", forceX(0).strength(0.015)).d3Force("y", forceY(0).strength(0.015)).d3Force("z", forceZ(0).strength(0.015));
+    /* ── Layout ──
+       Gravity is stronger from above and below, which flattens the cloud into
+       a disc: it fills a wide screen and keeps doing so while it turns. */
+    const wide = container.clientWidth > container.clientHeight;
+    const hold = (base) => (n) => base * leash(n);
+    graph.d3Force("charge").strength((n) => -260 - 18 * degree(n)).distanceMax(560);
+    graph.d3Force("link").distance((l) => (l.kinds.includes("deploy") ? 44 : 88));
+    graph
+        .d3Force("x", forceX(0).strength(hold(0.05)))
+        .d3Force("y", forceY(0).strength(hold(wide ? 0.16 : 0.05)))
+        .d3Force("z", forceZ(0).strength(hold(0.05)))
+        .d3Force("collide", forceCollide((n) => reach(n) + 6));
 
-    const stars = starfield();
-    graph.scene().add(stars);
+    const fog = new THREE.Fog(color.background, 1, 1e5);
+    graph.scene().fog = fog;
 
     const controls = graph.controls();
-    controls.autoRotateSpeed = 0.45;
+    controls.autoRotateSpeed = 0.35;
     controls.addEventListener("start", () => {
         lastInteraction = performance.now();
         controls.autoRotate = false;
     });
 
-    /**
-     * HTML labels sit on top of the canvas, so overlaps are settled here: every
-     * few frames each label is projected to the screen in rank order, and one
-     * that would cover a label already placed is hidden. Zooming in reveals more.
-     */
+    /* ── Camera ── */
+
+    const flight = (ms) => (reducedMotion ? 0 : ms);
+
+    /** Pixels of the stage the page's own controls leave free. */
+    function room() {
+        const inset = insets();
+        const w = container.clientWidth;
+        const h = container.clientHeight;
+        return { w, h, wide: Math.max(0.2, (w - inset.left - inset.right) / w), high: Math.max(0.2, (h - inset.top - inset.bottom) / h), lift: (inset.top - inset.bottom) / 2 / h };
+    }
+
+    /** Frames every node, for this view and for a full turn around the vertical axis. */
+    function fit(ms = 900) {
+        const nodes = graph.graphData().nodes.filter((n) => Number.isFinite(n.x));
+        if (!nodes.length) return;
+        const box = new THREE.Box3().setFromPoints(nodes.map((n) => new THREE.Vector3(n.x, n.y, n.z)));
+        const centre = box.getCenter(new THREE.Vector3());
+        const around = Math.max(20, ...nodes.map((n) => Math.hypot(n.x - centre.x, n.z - centre.z) + reach(n)));
+        const above = Math.max(20, ...nodes.map((n) => Math.abs(n.y - centre.y) + reach(n))) + around * Math.sin(TILT) * 0.7;
+        const free = room();
+        const slope = Math.tan(THREE.MathUtils.degToRad(graph.camera().fov / 2));
+        const distance = Math.max(around / (slope * (free.w / free.h) * free.wide), above / (slope * free.high)) + around * 0.3;
+        // Raising the target by the controls' uneven share centres the graph in the free space.
+        const target = { x: centre.x, y: centre.y + free.lift * 2 * slope * distance, z: centre.z };
+        const from = graph.camera().position.clone().sub(controls.target).setY(0);
+        if (from.length() < 1) from.set(0, 0, 1);
+        from.setLength(distance * Math.cos(TILT)).setY(distance * Math.sin(TILT));
+        graph.cameraPosition({ x: target.x + from.x, y: target.y + from.y, z: target.z + from.z }, target, flight(ms));
+    }
+
+    /* ── Labels ──
+       HTML labels sit on top of the canvas, so overlaps are settled here: every
+       few frames each label is projected to the screen in rank order, and one
+       that would cover a node, another label or the page's controls fades out.
+       Once out it may come back on another side of its node (below, above,
+       right, left), so a label never jumps while it is being read. Zooming in
+       reveals more. Labels fade with distance, like the shapes in the fog. */
+    const FADED = 320;
     const projected = new THREE.Vector3();
     function declutter() {
         const camera = graph.camera();
         const w = container.clientWidth;
         const h = container.clientHeight;
-        const placed = [];
+        const now = performance.now();
+        const cover = insets();
+        const inside = (b) => b[0] >= 6 && b[1] >= cover.top - 20 && b[2] <= w - 6 && b[3] <= h - cover.bottom + 32;
         const nodes = graph.graphData().nodes.filter((n) => n.__parts);
-        nodes.sort((a, b) => labelRank(a, lit) - labelRank(b, lit));
-        for (const n of nodes) {
-            const p = n.__parts;
-            // External hosts stay unlabelled (CSS) unless highlighted, and take no room.
-            if (n.type === "external" && !lit?.nodes.has(n.id)) continue;
-            p.label.getWorldPosition(projected).project(camera);
-            p.width ||= p.el.offsetWidth;
-            p.height ||= p.el.offsetHeight;
+        const scale = h / 2 / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+        const seen = nodes.map((n) => {
+            projected.set(n.x, n.y, n.z);
+            const depth = projected.distanceTo(camera.position);
+            projected.project(camera);
             const x = ((projected.x + 1) / 2) * w;
             const y = ((1 - projected.y) / 2) * h;
-            const box = [x - p.width / 2 - 4, y - 1, x + p.width / 2 + 4, y + p.height + 1];
-            const hide = projected.z > 1 || collides(box, placed);
-            p.el.classList.toggle("crowded", hide);
+            const r = (reach(n) * scale) / depth;
+            return { n, depth, x, y, r, behind: projected.z > 1, disc: [x - r, y - r, x + r, y + r] };
+        });
+        const placed = seen.filter((s) => !s.behind).map((s) => s.disc);
+        const discs = placed.length;
+        const firmDiscs = seen.filter((s) => !s.behind && matters(s.n, lit)).map((s) => s.disc);
+        if (cover.title) placed.push(cover.title);
+        seen.sort((a, b) => labelRank(a.n, lit) - labelRank(b.n, lit));
+        for (const s of seen) {
+            const p = s.n.__parts;
+            const isLit = lit?.nodes.has(s.n.id);
+            if (lit ? !isLit : s.n.type === "external") {
+                p.text.classList.add("crowded");
+                p.hiddenAt ||= now;
+                continue;
+            }
+            p.width ||= p.text.offsetWidth;
+            p.height ||= p.text.offsetHeight;
+            const others = placed.filter((b) => b !== s.disc);
+            // A node that matters would rather cover one that does not than go unnamed.
+            const firm = matters(s.n, lit) ? [...placed.slice(discs), ...firmDiscs.filter((b) => b !== s.disc)] : null;
+            const at = (side) => {
+                const dx = [0, 0, 1, -1][side] * (s.r + 7 + p.width / 2);
+                const dy = [1, -1, 0, 0][side] * (s.r + 4 + p.height / 2);
+                const x = s.x + dx;
+                const y = s.y + dy;
+                return { dx, dy, box: [x - p.width / 2 - 4, y - p.height / 2, x + p.width / 2 + 4, y + p.height / 2] };
+            };
+            const free = (side, obstacles = others) => {
+                const { box } = at(side);
+                return !s.behind && inside(box) && !collides(box, obstacles);
+            };
+            let hide = !free(p.side) && !(firm && free(p.side, firm));
+            if (hide && now - p.hiddenAt > FADED && p.text.classList.contains("crowded")) {
+                const sides = [0, 1, 2, 3];
+                const nodesOnly = placed.slice(0, discs).filter((b) => b !== s.disc);
+                const side = sides.find((i) => free(i)) ?? (firm ? leastCovering(sides.map((i) => at(i).box), nodesOnly, (box) => !s.behind && inside(box) && !collides(box, firm)) : undefined);
+                if (side !== undefined) {
+                    p.side = side;
+                    hide = false;
+                }
+            }
+            if (!hide) p.hiddenAt = 0;
+            else p.hiddenAt ||= now;
+            const { dx, dy, box } = at(p.side);
+            p.text.style.translate = `${dx.toFixed(1)}px ${dy.toFixed(1)}px`;
+            p.text.classList.toggle("crowded", hide);
+            p.text.style.setProperty("--depth", isLit ? 1 : THREE.MathUtils.clamp(1.25 - (s.depth - fog.near) / (fog.far - fog.near), 0.35, 1).toFixed(2));
             if (!hide) placed.push(box);
         }
     }
 
+    /* ── Every frame ── */
+
     let raf = 0;
     let frame = 0;
-    const animate = (time) => {
-        if (frame++ % 4 === 0) declutter();
-        const breath = 1 + 0.1 * Math.sin(time / 700);
+    let last = 0;
+    const animate = (now) => {
+        raf = requestAnimationFrame(animate);
+        const blend = reducedMotion ? 1 : 1 - Math.exp(-Math.min(64, now - last) / 80);
+        last = now;
+        const away = graph.camera().position.distanceTo(controls.target);
+        fog.near = away;
+        fog.far = away * 1.9 + span * 0.5;
         for (const n of graph.graphData().nodes) {
             const p = n.__parts;
             if (!p) continue;
-            if (p.spin && !reducedMotion) p.mesh.rotation.y += 0.006;
-            if (p.shell && !reducedMotion) p.shell.rotation.y -= 0.002;
-            if (p.pulse && !reducedMotion) p.glow.scale.setScalar(p.glow.userData.scale * breath);
+            const target = !lit || lit.nodes.has(n.id) ? 1 : DIM;
+            if (p.on !== target) {
+                p.on = Math.abs(target - p.on) < 0.01 ? target : p.on + (target - p.on) * blend;
+                for (const material of p.paints) material.opacity = p.on;
+            }
+            if (born) p.group.scale.setScalar(reducedMotion ? 1 : Math.max(0.001, easeOut((performance.now() - born - (Math.hypot(n.x, n.y, n.z) / span) * REVEAL * 0.7) / REVEAL)));
+            if (p.ring) p.ring.quaternion.copy(graph.camera().quaternion); // always a full circle, as in 2D
+            if (p.spin && !reducedMotion) p.mesh.rotation.y += 0.004;
         }
-        if (!reducedMotion) stars.rotation.y += 0.00008;
-        controls.autoRotate = !selected && performance.now() - lastInteraction > IDLE_BEFORE_ROTATE;
-        raf = requestAnimationFrame(animate);
+        if (frame++ % 2 === 0) declutter();
+        controls.autoRotate = !selected && !lit && now - lastInteraction > IDLE_BEFORE_ROTATE;
     };
     raf = requestAnimationFrame(animate);
 
-    const resize = new ResizeObserver(() => graph.width(container.clientWidth).height(container.clientHeight));
+    let width = container.clientWidth;
+    const resize = new ResizeObserver(() => {
+        graph.width(container.clientWidth).height(container.clientHeight);
+        if (born && !selected && width !== container.clientWidth) fit(500);
+        width = container.clientWidth;
+    });
     resize.observe(container);
 
-    function refreshLinks() {
-        graph
-            .linkColor(graph.linkColor())
-            .linkDirectionalParticleColor(graph.linkDirectionalParticleColor())
-            .linkDirectionalParticleWidth(graph.linkDirectionalParticleWidth());
-    }
-
-    // Fit once the warm-up ticks have placed the nodes, and again when the layout settles.
     let settled = false;
-    let loaded = false;
     graph.onEngineStop(() => {
-        if (settled) return;
+        const placed = graph.graphData().nodes.filter((n) => Number.isFinite(n.x));
+        if (settled || !placed.length) return;
         settled = true;
-        if (!selected) graph.zoomToFit(reducedMotion ? 0 : 1200, 30);
+        const first = !born;
+        if (first) {
+            span = Math.max(1, ...placed.map((n) => Math.hypot(n.x, n.y, n.z)));
+            // From here on the layout moves in view: a filter lets the nodes glide to their new places.
+            graph.warmupTicks(0).cooldownTicks(140);
+        }
+        if (!selected) fit(first ? 0 : 900);
+        if (first) {
+            born = performance.now();
+            container.dataset.settled = "";
+        }
     });
 
     return {
@@ -241,41 +315,40 @@ export function createScene(container, { onHover, onSelect, onLinkHover, reduced
             for (const n of graph.graphData().nodes) if (!kept.has(n)) n.__parts?.el.remove();
             settled = false;
             graph.graphData(data);
-            if (!loaded) setTimeout(() => !selected && graph.zoomToFit(0, 30), 60);
-            loaded = true;
         },
         highlight(id) {
             lit = id ? neighbourhood(graph.graphData().links, id) : null;
-            for (const n of graph.graphData().nodes) {
-                const p = n.__parts;
-                if (!p) continue;
-                const on = !lit || lit.nodes.has(n.id);
-                for (const m of p.materials) m.opacity = on ? m.userData.base : 0.1;
-                p.el.classList.toggle("dim", !on);
-                p.el.classList.toggle("lit", Boolean(lit) && on);
-            }
-            refreshLinks();
+            for (const n of graph.graphData().nodes) n.__parts?.text.classList.toggle("lit", Boolean(lit?.nodes.has(n.id)));
+            graph
+                .linkColor(linkColor)
+                .linkDirectionalParticles((l) => (!reducedMotion && lit?.links.has(l) ? 2 : 0))
+                // Without motion, arrowheads say the same.
+                .linkDirectionalArrowLength((l) => (reducedMotion && lit?.links.has(l) ? 6 : 0))
+                .linkDirectionalArrowRelPos(0.6);
         },
         focus(id, attempt = 0) {
             selected = id;
             const n = id && graph.graphData().nodes.find((x) => x.id === id);
             if (!n) return;
             // Straight after setData the layout may not have placed the node yet.
-            if (!Number.isFinite(n.x)) return attempt < 20 && setTimeout(() => selected === id && this.focus(id, attempt + 1), 150);
+            if (!born || !Number.isFinite(n.x)) return void (attempt < 20 && setTimeout(() => selected === id && this.focus(id, attempt + 1), 150));
             lastInteraction = performance.now();
-            const distance = 130 + size(n) * 6;
-            const length = Math.hypot(n.x, n.y, n.z);
-            const position = length < 1 ? { x: 0, y: 0, z: distance } : { x: n.x * (1 + distance / length), y: n.y * (1 + distance / length), z: n.z * (1 + distance / length) };
-            graph.cameraPosition(position, { x: n.x, y: n.y, z: n.z }, reducedMotion ? 0 : 1200);
+            // Far enough back to see what the node links to.
+            const { nodes } = neighbourhood(graph.graphData().links, id);
+            const reaches = graph.graphData().nodes.filter((x) => nodes.has(x.id)).map((x) => Math.hypot(x.x - n.x, x.y - n.y, x.z - n.z));
+            const distance = Math.min(620, 170 + Math.max(...reaches) * 1.5);
+            const from = graph.camera().position.clone().sub(new THREE.Vector3(n.x, n.y, n.z)).setLength(distance);
+            graph.cameraPosition({ x: n.x + from.x, y: n.y + from.y, z: n.z + from.z }, { x: n.x, y: n.y, z: n.z }, flight(1000));
         },
         fit() {
             selected = null;
-            graph.zoomToFit(reducedMotion ? 0 : 900, 40);
+            fit();
         },
         destroy() {
             cancelAnimationFrame(raf);
             resize.disconnect();
             graph._destructor();
+            delete container.dataset.settled;
             container.replaceChildren();
         },
     };

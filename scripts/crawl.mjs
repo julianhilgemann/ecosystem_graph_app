@@ -332,9 +332,11 @@ const SOCIAL = [
     { hosts: ["linkedin.com"], platform: "linkedin", name: "LinkedIn", handle: (p) => p[0] === "in" && p[1] },
     { hosts: ["x.com", "twitter.com"], platform: "x", name: "X", handle: (p) => p.length === 1 && p[0] },
     { hosts: ["instagram.com"], platform: "instagram", name: "Instagram", handle: (p) => p.length === 1 && p[0] },
-    { hosts: ["tiktok.com", "threads.net", "medium.com"], platform: null, name: null, handle: (p) => p[0]?.startsWith("@") && p[0] },
+    { hosts: ["medium.com"], platform: "medium", name: "Medium", handle: (p) => p[0]?.startsWith("@") && p[0] },
+    { hosts: ["tiktok.com", "threads.net"], platform: null, name: null, handle: (p) => p[0]?.startsWith("@") && p[0] },
+    { hosts: ["soundcloud.com"], platform: "soundcloud", name: "SoundCloud", handle: (p) => p.length === 1 && p[0] },
     { hosts: ["bsky.app"], platform: "bluesky", name: "Bluesky", handle: (p) => p[0] === "profile" && p[1] },
-    { hosts: ["kaggle.com", "huggingface.co", "soundcloud.com"], platform: null, name: null, handle: (p) => p.length === 1 && p[0] },
+    { hosts: ["kaggle.com", "huggingface.co"], platform: null, name: null, handle: (p) => p.length === 1 && p[0] },
     { hosts: ["buymeacoffee.com"], platform: "buymeacoffee", name: "Buy Me a Coffee", handle: (p) => p.length === 1 && p[0] },
     { hosts: ["ko-fi.com", "patreon.com"], platform: null, name: null, handle: (p) => p.length === 1 && p[0] },
 ];
@@ -578,14 +580,22 @@ for (const r of group(refs)) {
 
 const findings = group(refs.filter((r) => r.status !== "ok")).sort((a, b) => RANK[b.status] - RANK[a.status] || a.source.localeCompare(b.source));
 
-/** A Pages site takes the name its links give it (the profile's first), else its <title>, else the repo name. */
-const GENERIC = /^(live|demo|live demo|try it|open|open app|link|here|website|app|view)$/i;
+/**
+ * A Pages site is named by the first of these that gives a real name: the
+ * profile's link to it, how its <title> opens, any other link, and at last the
+ * repo. Other links come late because they tend to say what to do ("▶ Open the
+ * app") rather than what the thing is called.
+ */
+const GENERIC = /^(live|demo|live demo|try it|open|open app|open the app|link|here|website|app|view|index)$/i;
+function properName(raw) {
+    const text = (raw ?? "").replace(/^[^\p{L}\p{N}]+|[\s\p{S}]+$/gu, "");
+    return text && text.length <= 40 && !/^https?:/i.test(text) && !GENERIC.test(text) ? text : undefined;
+}
 for (const site of sites.filter((s) => s.live)) {
     const n = nodes.get(site.id);
-    const named = (r) => r.target === site.id && r.text && r.text.length <= 40 && !/^https?:/i.test(r.text) && !GENERIC.test(r.text);
-    const text = (refs.find((r) => named(r) && r.source === PROFILE) ?? refs.find(named))?.text;
-    const title = n.meta.pages?.[0]?.title;
-    n.label = text || (title && title.length <= 40 && title.toLowerCase() !== "index" ? title : n.label);
+    const links = refs.filter((r) => r.target === site.id && properName(r.text));
+    const title = n.meta.pages?.[0]?.title?.split(/\s+[|·–—-]\s+/)[0];
+    n.label = properName(links.find((r) => r.source === PROFILE)?.text) ?? properName(title) ?? properName(links[0]?.text) ?? n.label;
 }
 
 for (const n of nodes.values()) Object.assign(n, { inbound: 0, outbound: 0, issues: 0 });

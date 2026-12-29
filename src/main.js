@@ -1,11 +1,10 @@
-import "./style.css";
 import { prepare, subset } from "./graph-data.js";
-import { applyTokens, glyph, STATUS, TYPES } from "./theme.js";
-import { details, h, health, linkTip, nodeTip, search, table, when } from "./ui.js";
-
-applyTokens();
+import { color, glyph, lineIcon, rgba, STATUS, TYPES } from "./theme.js";
+import { ago, details, h, health, linkTip, meta, nodeTip, search, table, when } from "./ui.js";
 
 const $ = (id) => document.getElementById(id);
+/** The breakpoint in style.css where the bar takes two rows and the panel becomes a sheet. */
+const small = () => matchMedia("(max-width: 900px)").matches;
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const remembered = {
     get(key) {
@@ -48,6 +47,7 @@ try {
     if (!res.ok) throw new Error(`graph.json answered ${res.status}`);
     graph = await res.json();
 } catch (err) {
+    $("stage").classList.add("failed");
     $("stage").append(h("p", { class: "load-error" }, `Could not load the graph (${err.message}). Run npm run crawl first.`));
     throw err;
 }
@@ -59,33 +59,50 @@ const ctx = { graph, byId, select, get selected() { return state.selected; } };
 /* ── Header, legend, footer ────────────────────────────────────────────── */
 
 const s = graph.stats;
-$("stats").textContent = `${s.repos} repos · ${s.sites} sites · ${s.socials} channels · ${s.links} links`;
-$("crawled").textContent = when(graph.generatedAt);
-$("crawled").dateTime = graph.generatedAt;
+$("stats").replaceWith(Object.assign(meta(`${s.repos} repos`, `${s.sites} sites`, `${s.socials} channels`, `${s.links} links`), { id: "stats" }));
 
-const broken = graph.findings.filter((f) => f.status === "broken").length;
-const problems = graph.findings.filter((f) => f.status === "broken" || f.status === "redirect").length;
-$("health-label").textContent = problems ? `${problems} link ${problems === 1 ? "problem" : "problems"}` : "All links work";
-$("health-btn").dataset.level = broken ? "broken" : problems ? "redirect" : "ok";
+// The crawl runs daily. A date that stops moving means GitHub has switched the
+// schedule off, so an old one says so instead of passing for fresh.
+const crawled = $("crawled");
+const stale = Date.now() - Date.parse(graph.generatedAt) > 3 * 86400000;
+crawled.textContent = stale ? `${ago(graph.generatedAt)}, then stopped` : when(graph.generatedAt);
+crawled.dateTime = graph.generatedAt;
+crawled.title = when(graph.generatedAt);
+crawled.classList.toggle("stale", stale);
+
+const count = (status) => graph.findings.filter((f) => f.status === status).length;
+const broken = count("broken");
+const problems = broken + count("redirect");
+$("health-label").textContent = problems ? `${problems} link ${problems === 1 ? "problem" : "problems"}` : "No broken links";
+const level = STATUS[broken ? "broken" : problems ? "redirect" : "ok"];
+$("health-icon").innerHTML = lineIcon(level.icon);
+$("health-btn").classList.add(`tone-${level.tone ?? "info"}`);
 
 for (const [type, t] of Object.entries(TYPES)) {
-    const count = graph.nodes.filter((n) => n.type === type).length;
-    if (!count) continue;
-    const chip = h("button", { type: "button", class: "type-chip", "aria-pressed": String(state.types[type]), "data-type": type }, h("span", { class: "glyph", html: glyph(type) }), t.plural, h("span", { class: "count" }, String(count)));
-    chip.addEventListener("click", () => {
+    const total = graph.nodes.filter((n) => n.type === type).length;
+    if (!total) continue;
+    const toggle = h("button", { type: "button", class: "type-toggle", "aria-pressed": String(state.types[type]), "data-type": type }, h("span", { class: "glyph", html: glyph(type) }), h("span", {}, t.plural), h("span", { class: "count" }, String(total)));
+    toggle.addEventListener("click", () => {
         state.types[type] = !state.types[type];
-        chip.setAttribute("aria-pressed", String(state.types[type]));
+        toggle.setAttribute("aria-pressed", String(state.types[type]));
         applyFilters();
     });
-    $("types").append(chip);
+    $("types").append(toggle);
 }
-for (const status of ["ok", "redirect", "broken"]) {
-    $("edge-legend").append(h("span", { class: "edge-key", style: `--c:${STATUS[status].color}` }, h("span", { class: "swatch" }), h("span", { class: "edge-icon", "aria-hidden": "true" }, STATUS[status].icon), STATUS[status].label));
+
+const key = (label, stroke, dashed) => h("span", { class: `edge-key${dashed ? " is-status" : ""}` }, h("span", { class: `swatch${dashed ? " dashed" : ""}`, style: `--c:${stroke}` }), label);
+$("edge-legend").append(key("Link", rgba(color.contrast, 0.4)), key("Built from", color.info.DEFAULT));
+// A status enters the legend only when the graph has one to show.
+for (const status of ["redirect", "broken"]) if (count(status)) $("edge-legend").append(key(STATUS[status].label, STATUS[status].color, true));
+if (problems || flagged.size) {
+    const toggle = h("button", { type: "button", class: "issues-toggle", "aria-pressed": "false" }, "Problems only");
+    toggle.addEventListener("click", () => {
+        state.issuesOnly = !state.issuesOnly;
+        toggle.setAttribute("aria-pressed", String(state.issuesOnly));
+        applyFilters();
+    });
+    $("edge-legend").append(toggle);
 }
-$("issues-only").addEventListener("change", (e) => {
-    state.issuesOnly = e.target.checked;
-    applyFilters();
-});
 
 /* ── Views ─────────────────────────────────────────────────────────────── */
 
@@ -98,8 +115,26 @@ $("stage").addEventListener("pointerleave", () => {
     handlers.onHover(null);
 });
 
+/** What the page's own controls cover of the stage, plus some air, and the box the title takes, in pixels. */
+function insets() {
+    const stage = $("stage").getBoundingClientRect();
+    const side = Math.min(48, stage.width * 0.05);
+    const foot = document.querySelector(".bottom").getBoundingClientRect();
+    const intro = $("intro").getBoundingClientRect();
+    const titled = !document.body.matches(".drawer-open, .exploring");
+    const top = titled && small() ? intro.bottom : $("nav").getBoundingClientRect().bottom;
+    // Labels hang below their nodes, hence the extra room at the foot.
+    return { top: top + 24, right: side, bottom: (foot.height ? Math.max(0, stage.bottom - foot.top) : 0) + 40, left: side, title: titled && !small() ? [0, 0, intro.right + 16, intro.bottom + 8] : null };
+}
+
+// The title steps aside once the reader moves the graph, and returns with "Fit to screen".
+const explore = (on) => document.body.classList.toggle("exploring", on);
+$("stage").addEventListener("wheel", () => explore(true), { passive: true });
+$("stage").addEventListener("pointermove", (e) => e.buttons && explore(true));
+
 const handlers = {
     reducedMotion,
+    insets,
     onHover(n) {
         if (!onStage) n = null;
         state.scene?.highlight(n?.id ?? state.selected);
@@ -118,16 +153,20 @@ async function setView(view) {
     if (state.view === view) return;
     state.view = view;
     remembered.set("view", view);
-    for (const b of document.querySelectorAll(".views [data-view]")) b.setAttribute("aria-checked", String(b.dataset.view === view));
+    for (const b of document.querySelectorAll(".views [data-view]")) b.setAttribute("aria-pressed", String(b.dataset.view === view));
     state.scene?.destroy();
     state.scene = null;
     hideTip();
 
     const isList = view === "list";
+    document.body.classList.toggle("as-list", isList);
     $("stage").hidden = isList;
     $("list").hidden = !isList;
     $("recenter").hidden = isList;
+    explore(false);
+    // The title scrolls with the list and stays put over the graph.
     if (isList) return renderList();
+    $("stage").before($("intro"));
 
     const { createScene } = view === "3d" ? await import("./scene3d.js") : await import("./scene2d.js");
     if (state.view !== view) return;
@@ -151,11 +190,17 @@ function applyFilters() {
 
 function renderList() {
     const shown = subset({ nodes: graph.nodes, links: graph.links }, state, flagged).nodes;
-    $("list").replaceChildren(h("div", { class: "list-inner" }, table(shown, ctx)));
+    const { scrollTop } = $("list");
+    $("list").replaceChildren(h("div", { class: "list-inner" }, $("intro"), table(shown, ctx)));
+    $("list").scrollTop = scrollTop;
 }
 
 for (const b of document.querySelectorAll(".views [data-view]")) b.addEventListener("click", () => setView(b.dataset.view));
-$("recenter").addEventListener("click", () => state.scene?.fit());
+$("recenter").addEventListener("click", () => {
+    if (state.drawer === "node") select(null);
+    explore(false);
+    state.scene?.fit();
+});
 
 /* ── Selection and the drawer ──────────────────────────────────────────── */
 
@@ -164,13 +209,14 @@ function select(id) {
     state.selected = node ? id : null;
     if (node && !state.types[node.type]) {
         state.types[node.type] = true;
-        document.querySelector(`.type-chip[data-type="${node.type}"]`)?.setAttribute("aria-pressed", "true");
+        document.querySelector(`.type-toggle[data-type="${node.type}"]`)?.setAttribute("aria-pressed", "true");
         applyFilters();
     }
     state.scene?.highlight(state.selected);
     if (node) {
-        state.scene?.focus(id);
+        // The panel first: it narrows the stage the camera is about to centre in.
         openDrawer("node", details(node, ctx));
+        state.scene?.focus(id);
         history.replaceState(null, "", `#${encodeURI(id)}`);
     } else {
         state.scene?.focus(null);
@@ -236,6 +282,7 @@ function hideTip() {
 /* ── Search ────────────────────────────────────────────────────────────── */
 
 const input = $("search");
+if (small()) input.placeholder = "Search";
 const results = $("results");
 let matches = [];
 let active = 0;
@@ -312,8 +359,7 @@ addEventListener("hashchange", followHash);
 
 const VIEWS = ["3d", "2d", "list"];
 const asked = new URLSearchParams(location.search).get("view");
-const small = matchMedia("(max-width: 720px)").matches;
-const initial = [asked, remembered.get("view")].find((v) => VIEWS.includes(v)) ?? (small || reducedMotion ? "2d" : "3d");
+const initial = [asked, remembered.get("view")].find((v) => VIEWS.includes(v)) ?? (small() || reducedMotion ? "2d" : "3d");
 await setView(initial);
 // The layout needs a moment to place nodes before the camera can fly to one.
 if (location.hash) setTimeout(followHash, 600);
